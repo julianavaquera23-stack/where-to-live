@@ -1,11 +1,34 @@
 """Where should a finance graduate live? A county ranking website."""
 import altair as alt
 import pandas as pd
+import pydeck as pdk
 import streamlit as st
 
 import scoring as sc
 
 st.set_page_config(page_title="Where should a finance graduate live?", page_icon="🏡", layout="wide")
+
+st.markdown("""
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,800&family=Inter:wght@400;500;600&display=swap');
+.stApp { font-family: 'Inter', sans-serif; }
+.stApp h1, .stApp h2, .stApp h3 { font-family: 'Fraunces', Georgia, serif; letter-spacing: -0.01em; color: #134E4A; }
+.stApp h1 { font-weight: 800; }
+@keyframes rise { from { opacity: 0; transform: translateY(16px); } to { opacity: 1; transform: none; } }
+@keyframes shimmer { 0% { background-position: 0% 50%; } 100% { background-position: 100% 50%; } }
+.hero { background: linear-gradient(120deg, #0F766E, #134E4A, #0F766E); background-size: 200% 200%;
+        animation: rise .8s ease both, shimmer 9s ease-in-out infinite alternate;
+        color: #FFFBF5; padding: 1.3rem 1.6rem; border-radius: 18px; margin: .4rem 0 1.2rem 0;
+        box-shadow: 0 8px 24px rgba(19, 78, 74, .25); }
+.hero .eyebrow { text-transform: uppercase; letter-spacing: .12em; font-size: .75rem; opacity: .85; }
+.hero .name { font-family: 'Fraunces', Georgia, serif; font-size: 2rem; font-weight: 800; line-height: 1.15; }
+.hero .score { font-size: 1.05rem; margin-top: .2rem; }
+.hero .facts { margin-top: .6rem; display: flex; flex-wrap: wrap; gap: .5rem; }
+.hero .chip { background: rgba(255, 251, 245, .16); padding: .25rem .7rem; border-radius: 999px; font-size: .85rem; }
+[data-testid="stMetric"] { background: #F0F5F1; padding: .6rem .9rem; border-radius: 12px; animation: rise .6s ease both; }
+[data-testid="stSidebar"] { border-right: 1px solid #D7E3DC; }
+</style>
+""", unsafe_allow_html=True)
 
 
 @st.cache_data
@@ -18,8 +41,7 @@ label_to_fips = dict(zip(df["label"], df["county_fips"]))
 
 # ---------------------------------------------------------------- the visitor's input (sidebar form)
 st.sidebar.header("What matters to you?")
-st.sidebar.caption("Give each factor an importance from 0 (does not matter) to 10 (matters most). "
-                   "Your answers become the weights in the ranking.")
+st.sidebar.caption("Your answers become importances, and the importances become the weights in the ranking.")
 
 family_choice = st.sidebar.selectbox(
     "County where your family lives (optional)",
@@ -31,14 +53,43 @@ comfy_low, comfy_high = st.sidebar.slider(
     "Comfortable monthly average temperature (°F)", 20, 100, (60, 80),
     help="A month counts as comfortable when its average temperature is inside this range.")
 
+QUIZ = [
+    ("rent", "Your first paychecks will be modest. How do you feel about rent?",
+     ["Keep it as low as possible", "Reasonable is fine", "I will pay more for the right place"]),
+    ("jobs", "How much do you want a job market that is growing?",
+     ["A lot, I want opportunity", "It would be nice", "Not a priority"]),
+    ("unemployment", "How much does job security in the area matter?",
+     ["A lot", "Somewhat", "Little"]),
+    ("weather", "Do you want most months to feel comfortable?",
+     ["Yes, weather matters a lot", "Somewhat", "I can live with anything"]),
+    ("disasters", "How much do hurricanes, wildfires and floods worry you?",
+     ["A lot", "Somewhat", "Not much"]),
+    ("family", "How much do you want to live near family?",
+     ["Very close", "Within a day's drive", "Distance does not matter"]),
+]
+QUIZ_POINTS = {0: 9, 1: 5, 2: 1}  # first answer = importance 9, second = 5, third = 1
+
+input_mode = st.sidebar.radio("How do you want to answer?", ["Sliders", "Quick quiz"], horizontal=True)
 importance = {}
-for f in sc.FACTORS:
-    if f["key"] == "family" and family_fips is None:
-        importance[f["key"]] = 0
-        st.sidebar.slider(f"{f['label']} (choose a family county first)", 0, 10, 0,
-                          key="imp_family_off", disabled=True)
-    else:
-        importance[f["key"]] = st.sidebar.slider(f["label"], 0, 10, 5, key=f"imp_{f['key']}")
+if input_mode == "Sliders":
+    for f in sc.FACTORS:
+        if f["key"] == "family" and family_fips is None:
+            importance[f["key"]] = 0
+            st.sidebar.slider(f"{f['label']} (choose a family county first)", 0, 10, 0,
+                              key="imp_family_off", disabled=True)
+        else:
+            importance[f["key"]] = st.sidebar.slider(f["label"], 0, 10, 5, key=f"imp_{f['key']}")
+else:
+    with st.sidebar.form("quiz_form"):
+        for key, question, options in QUIZ:
+            if key == "family" and family_fips is None:
+                importance[key] = 0
+                continue
+            answer = st.radio(question, options, index=1, key=f"quiz_{key}")
+            importance[key] = QUIZ_POINTS[options.index(answer)]
+        if st.form_submit_button("Show my ranking"):
+            st.balloons()
+    st.sidebar.caption("Answers count when you press the button. Each answer sets an importance of 9, 5 or 1.")
 
 weights = sc.weights_from_importance(importance)
 
@@ -53,7 +104,23 @@ if weights is None:
 ranked = sc.score_counties(df, weights, comfy_low, comfy_high, family_fips)
 n_ranked = len(ranked)
 active = [f for f in sc.FACTORS if weights[f["key"]] > 0]
-tab_rank, tab_compare, tab_method = st.tabs(["Your ranking", "Compare two counties", "How this works"])
+FACTOR_SCALE = alt.Scale(domain=[f["label"] for f in sc.FACTORS],
+                         range=["#0F766E", "#F59E0B", "#2563EB", "#DB2777", "#7C3AED", "#64748B"])
+COUNTY_SCALE = alt.Scale(range=["#0F766E", "#F59E0B"])
+best = ranked.iloc[0]
+facts = [f"Rent ${best['rent_sep2026']:,.0f} a month", f"Jobs {best['job_growth_pct_2018_2023']:+.1f}% since 2018",
+         f"Unemployment {best['unemployment_rate_2023']:.1f}%", f"{best['months_comfortable']:.0f} comfortable months",
+         f"{best['disasters_2016_2025']:.0f} disaster declaration" + ("" if best['disasters_2016_2025'] == 1 else "s")]
+if family_fips:
+    facts.append(f"{best['miles_to_family']:,.0f} miles from family")
+st.markdown(
+    f"""<div class="hero"><div class="eyebrow">Your best fit right now</div>
+    <div class="name">{best['label']}</div>
+    <div class="score">Fit score {best['fit_score']:.1f} out of 100, rank 1 of {n_ranked:,}</div>
+    <div class="facts">{''.join(f'<span class="chip">{x}</span>' for x in facts)}</div></div>""",
+    unsafe_allow_html=True)
+tab_rank, tab_map, tab_compare, tab_method = st.tabs(
+    ["Your ranking", "Map", "Compare two counties", "How this works"])
 
 # ---------------------------------------------------------------- tab 1: weights, ranking table, charts
 with tab_rank:
@@ -86,12 +153,13 @@ with tab_rank:
         show["Miles to family"] = top["miles_to_family"]
     st.dataframe(show, hide_index=True, width="stretch", column_config={
         "Fit score (0 to 100)": st.column_config.NumberColumn(format="%.1f"),
-        "Rent ($ per month)": st.column_config.NumberColumn(format="$%d"),
+        "Rent ($ per month)": st.column_config.NumberColumn(format="$%.0f"),
         "Job growth 2018 to 2023 (%)": st.column_config.NumberColumn(format="%.1f"),
         "Unemployment rate 2023 (%)": st.column_config.NumberColumn(format="%.1f"),
         "Comfortable months (of 12)": st.column_config.NumberColumn(format="%d"),
         "Miles to family": st.column_config.NumberColumn(format="%d"),
     })
+    st.download_button("Download this table as CSV", show.to_csv(index=False), "my_county_ranking.csv", "text/csv")
     st.caption(f"Ranked out of {n_ranked:,} counties that have a value for every factor. "
                "See How this works for the counties left out.")
 
@@ -102,7 +170,7 @@ with tab_rank:
     with c1:
         st.markdown(f"**Fit score of the top {chart_n} counties**")
         st.altair_chart(
-            alt.Chart(bars).mark_bar().encode(
+            alt.Chart(bars).mark_bar(color="#0F766E").encode(
                 x=alt.X("fit_score:Q", title="Fit score (0 to 100)", scale=alt.Scale(domain=[0, 100])),
                 y=alt.Y("label:N", sort=None, title=None, axis=alt.Axis(labelLimit=220)),
                 tooltip=[alt.Tooltip("label:N", title="County"),
@@ -119,7 +187,7 @@ with tab_rank:
             alt.Chart(parts).mark_bar().encode(
                 x=alt.X("points:Q", title="Points of fit score (weight times factor score)"),
                 y=alt.Y("label:N", sort=list(ranked.head(10)["label"]), title=None, axis=alt.Axis(labelLimit=220)),
-                color=alt.Color("Factor:N"),
+                color=alt.Color("Factor:N", scale=FACTOR_SCALE),
                 tooltip=[alt.Tooltip("label:N", title="County"), "Factor:N",
                          alt.Tooltip("points:Q", title="Points", format=".1f")],
             ).properties(height=22 * 10 + 60), width="stretch")
@@ -129,12 +197,35 @@ with tab_rank:
         alt.Chart(ranked).mark_circle(size=40, opacity=0.8).encode(
             x=alt.X("rent_sep2026:Q", title="Typical rent, September 2026 ($ per month)"),
             y=alt.Y("job_growth_pct_2018_2023:Q", title="Change in employed residents, 2018 to 2023 (%)"),
-            color=alt.Color("fit_score:Q", title="Fit score", scale=alt.Scale(scheme="viridis")),
+            color=alt.Color("fit_score:Q", title="Fit score", scale=alt.Scale(scheme="tealblues")),
             tooltip=[alt.Tooltip("label:N", title="County"),
                      alt.Tooltip("fit_score:Q", title="Fit score", format=".1f"),
                      alt.Tooltip("rent_sep2026:Q", title="Rent ($ per month)", format=",.0f"),
                      alt.Tooltip("job_growth_pct_2018_2023:Q", title="Job growth (%)", format=".1f")],
         ).properties(height=380).interactive(), width="stretch")
+
+# ---------------------------------------------------------------- map tab
+with tab_map:
+    st.subheader("Where the best-fitting counties are")
+    st.caption("Each dot is a ranked county. Gold dots fit less well and dark teal dots fit better; orange dots are the top counties. "
+               "Hover over a dot for its details.")
+    map_top = st.slider("How many top counties to highlight in orange", 5, 100, 20, key="map_top")
+    m = ranked[["label", "lat", "lon", "fit_score", "rank", "rent_sep2026"]].copy()
+    t = (m["fit_score"] / 100).clip(0, 1)
+    m["r"] = (245 + (12 - 245) * t).round().astype(int)
+    m["g"] = (200 + (80 - 200) * t).round().astype(int)
+    m["b"] = (80 + (90 - 80) * t).round().astype(int)
+    m["fit_text"] = m["fit_score"].map("{:.1f}".format)
+    m["rent_text"] = m["rent_sep2026"].map("{:,.0f}".format)
+    base = pdk.Layer("ScatterplotLayer", data=m, get_position=["lon", "lat"], get_fill_color=["r", "g", "b", 200],
+                     get_radius=9000, radius_min_pixels=3, radius_max_pixels=16, pickable=True)
+    hi = pdk.Layer("ScatterplotLayer", data=m[m["rank"] <= map_top], get_position=["lon", "lat"],
+                   get_fill_color=[234, 88, 12, 235], get_line_color=[255, 255, 255], stroked=True,
+                   line_width_min_pixels=1, get_radius=16000, radius_min_pixels=6, radius_max_pixels=22, pickable=True)
+    tip = {"html": "<b>{label}</b><br/>Rank {rank}<br/>Fit score {fit_text}<br/>Rent ${rent_text} a month"}
+    st.pydeck_chart(pdk.Deck(layers=[base, hi], tooltip=tip, map_style="light",
+                             initial_view_state=pdk.ViewState(latitude=38.5, longitude=-96, zoom=3.1)),
+                    width="stretch", height=560)
 
 # ---------------------------------------------------------------- tab 2: compare two counties
 with tab_compare:
@@ -188,7 +279,7 @@ with tab_compare:
             alt.Chart(long).mark_bar().encode(
                 y=alt.Y("Factor:N", title=None, sort=None),
                 x=alt.X("Score:Q", title="Factor score (0 to 100)", scale=alt.Scale(domain=[0, 100])),
-                yOffset="County:N", color=alt.Color("County:N", title="County"),
+                yOffset="County:N", color=alt.Color("County:N", title="County", scale=COUNTY_SCALE),
                 tooltip=["County:N", "Factor:N", alt.Tooltip("Score:Q", format=".1f")],
             ).properties(height=320), width="stretch")
     with d2:
@@ -203,7 +294,7 @@ with tab_compare:
         lines = alt.Chart(temps).mark_line(point=True).encode(
             x=alt.X("Month:N", sort=sc.MONTH_NAMES, title=None),
             y=alt.Y("Temperature (°F):Q", scale=alt.Scale(zero=False)),
-            color=alt.Color("County:N", title="County"),
+            color=alt.Color("County:N", title="County", scale=COUNTY_SCALE),
             tooltip=["County:N", "Month:N", alt.Tooltip("Temperature (°F):Q", format=".1f")])
         st.altair_chart((band + lines).properties(height=320), width="stretch")
 
@@ -236,7 +327,8 @@ with tab_method:
 
     st.subheader("2. How your answers become weights")
     st.write(
-        "You give each factor an importance from 0 to 10. A factor's weight is its importance divided by "
+        "With the sliders you give each factor an importance from 0 to 10. With the quick quiz each answer sets an "
+        "importance of 9, 5 or 1 (strong, middle, weak preference). A factor's weight is its importance divided by "
         "the sum of all importances, times 100, so the weights always add up to 100%. Close to family only "
         "counts when you choose a county where your family lives; otherwise its weight is 0. "
         "Your current weights:")
