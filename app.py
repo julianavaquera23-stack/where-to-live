@@ -369,4 +369,8 @@ with tab_method:
         "- **Disasters are counted, not sized.** Each distinct federal declaration that covered the county "
         "counts once, whether it was a small storm or a major flood. COVID-19 declarations are excluded "
         "because they are not physical disasters.\n"
+        "- **Extreme rents.** A few resort counties have very high rents, such as Pitkin County, Colorado "
+        "(about $12,100 a month, while the next highest county is about $4,800). These are real values from "
+        "Zillow's data, not errors. They stretch the rent axis on the scatter chart, but they do not distort "
+        "the fit score, which uses each county's position in the sorted list.\n"
         "- **Distance is straight-line.** Miles to family are measured between county centers, not by road.")
