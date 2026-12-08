@@ -29,8 +29,40 @@ st.markdown("""
 .hero .chip { background: rgba(255, 251, 245, .16); padding: .25rem .7rem; border-radius: 999px; font-size: .85rem; }
 [data-testid="stMetric"] { background: #F0F5F1; padding: .6rem .9rem; border-radius: 12px; animation: rise .6s ease both; }
 [data-testid="stSidebar"] { border-right: 1px solid #D7E3DC; }
+.welcome { text-align: center; margin: 8vh auto 1rem auto; padding: 2.2rem 1.6rem; border-radius: 22px; max-width: 640px;
+           background: linear-gradient(120deg, #0F766E, #134E4A, #0F766E); background-size: 200% 200%;
+           animation: rise .9s ease both, shimmer 9s ease-in-out infinite alternate; color: #FFFBF5;
+           box-shadow: 0 12px 32px rgba(19, 78, 74, .3); }
+.welcome .eyebrow { text-transform: uppercase; letter-spacing: .14em; font-size: .78rem; opacity: .85; }
+.welcome .big { font-family: 'Fraunces', Georgia, serif; font-size: 2.3rem; font-weight: 800; line-height: 1.12; margin: .4rem 0 .6rem 0; }
+.welcome .sub { font-size: 1.05rem; opacity: .95; }
+.welcome .chips { margin-top: 1rem; display: flex; flex-wrap: wrap; gap: .5rem; justify-content: center; }
+.welcome .chip { background: rgba(255, 251, 245, .16); padding: .25rem .8rem; border-radius: 999px; font-size: .85rem; }
 </style>
 """, unsafe_allow_html=True)
+
+
+# ---------------------------------------------------------------- welcome screen (its click lets the browser play music)
+def enter_site(with_music):
+    st.session_state["entered"] = True
+    st.session_state["music_on"] = with_music
+
+
+if not st.session_state.get("entered"):
+    st.markdown(
+        """<div class="welcome"><div class="eyebrow">A county finder for finance graduates</div>
+        <div class="big">Where should a finance graduate live?</div>
+        <div class="sub">Tell the site what matters to you and it ranks US counties by how well each one fits,
+        then lets you compare two side by side.</div>
+        <div class="chips"><span class="chip">8 factors</span><span class="chip">Quick quiz</span>
+        <span class="chip">County map</span><span class="chip">Side-by-side comparison</span></div></div>""",
+        unsafe_allow_html=True)
+    _, middle, _ = st.columns([1, 2, 1])
+    with middle:
+        st.button("Enter the site 🎵", type="primary", width="stretch", on_click=enter_site, args=(True,))
+        st.button("Enter without music", width="stretch", on_click=enter_site, args=(False,))
+        st.caption("The music is an original loop. You can pause it or turn it off in the sidebar at any time.")
+    st.stop()
 
 
 @st.cache_data
@@ -104,7 +136,7 @@ else:
         st.sidebar.caption("The family answer counts only after you choose your family's county above.")
 
 st.sidebar.divider()
-if st.sidebar.toggle("🎵 Play music", help="A bouncy original loop. Browsers only allow sound after you switch this on."):
+if st.sidebar.toggle("🎵 Play music", key="music_on", help="A bouncy original loop. Switch it off to stop the music."):
     st.sidebar.audio(load_music(), format="audio/wav", loop=True, autoplay=True)
 st.sidebar.caption("Music: an original loop made for this site.")
 
