@@ -1,0 +1,11 @@
+# Raw downloads, notes, local environments and secrets never go to GitHub
+data_raw/
+notes/
+.venv/
+output/
+.claude/
+__pycache__/
+*.pyc
+.streamlit/secrets.toml
+.env
+.DS_Store

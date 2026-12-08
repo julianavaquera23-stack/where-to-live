@@ -1,0 +1,280 @@
+"""Where should a finance graduate live? A county ranking website."""
+import altair as alt
+import pandas as pd
+import streamlit as st
+
+import scoring as sc
+
+st.set_page_config(page_title="Where should a finance graduate live?", page_icon="🏡", layout="wide")
+
+
+@st.cache_data
+def load():
+    return sc.load_data()
+
+
+df = load()
+label_to_fips = dict(zip(df["label"], df["county_fips"]))
+
+# ---------------------------------------------------------------- the visitor's input (sidebar form)
+st.sidebar.header("What matters to you?")
+st.sidebar.caption("Give each factor an importance from 0 (does not matter) to 10 (matters most). "
+                   "Your answers become the weights in the ranking.")
+
+family_choice = st.sidebar.selectbox(
+    "County where your family lives (optional)",
+    ["No family location"] + sorted(df["label"]),
+    help="Used only for the Close to family factor. Leave as is if distance to family does not matter.")
+family_fips = None if family_choice == "No family location" else label_to_fips[family_choice]
+
+comfy_low, comfy_high = st.sidebar.slider(
+    "Comfortable monthly average temperature (°F)", 20, 100, (60, 80),
+    help="A month counts as comfortable when its average temperature is inside this range.")
+
+importance = {}
+for f in sc.FACTORS:
+    if f["key"] == "family" and family_fips is None:
+        importance[f["key"]] = 0
+        st.sidebar.slider(f"{f['label']} (choose a family county first)", 0, 10, 0,
+                          key="imp_family_off", disabled=True)
+    else:
+        importance[f["key"]] = st.sidebar.slider(f["label"], 0, 10, 5, key=f"imp_{f['key']}")
+
+weights = sc.weights_from_importance(importance)
+
+st.title("Where should a finance graduate live?")
+st.write("Tell the sidebar what matters to you. The site ranks US counties by how well each one fits "
+         "your answers, and lets you compare two counties side by side.")
+
+if weights is None:
+    st.warning("Every importance is 0, so there is nothing to rank. Raise at least one slider in the sidebar.")
+    st.stop()
+
+ranked = sc.score_counties(df, weights, comfy_low, comfy_high, family_fips)
+n_ranked = len(ranked)
+active = [f for f in sc.FACTORS if weights[f["key"]] > 0]
+tab_rank, tab_compare, tab_method = st.tabs(["Your ranking", "Compare two counties", "How this works"])
+
+# ---------------------------------------------------------------- tab 1: weights, ranking table, charts
+with tab_rank:
+    st.subheader("The weights your answers produced")
+    weight_table = pd.DataFrame({
+        "Factor": [f["label"] for f in sc.FACTORS],
+        "Your importance (0 to 10)": [importance[f["key"]] for f in sc.FACTORS],
+        "Weight in the fit score (%)": [weights[f["key"]] for f in sc.FACTORS],
+    })
+    st.dataframe(weight_table, hide_index=True, width="stretch", column_config={
+        "Weight in the fit score (%)": st.column_config.ProgressColumn(
+            "Weight in the fit score (%)", min_value=0, max_value=100, format="%.1f%%"),
+    })
+
+    st.subheader("Best-fitting counties")
+    top_n = st.slider("How many counties to show", 5, 100, 20)
+    top = ranked.head(top_n)
+    show = pd.DataFrame({
+        "Rank": top["rank"],
+        "County": top["county_name"],
+        "State": top["state_abbr"],
+        "Fit score (0 to 100)": top["fit_score"],
+        "Rent ($ per month)": top["rent_sep2026"],
+        "Job growth 2018 to 2023 (%)": top["job_growth_pct_2018_2023"],
+        "Unemployment rate 2023 (%)": top["unemployment_rate_2023"],
+        "Comfortable months (of 12)": top["months_comfortable"],
+        "Disaster declarations 2016 to 2025": top["disasters_2016_2025"],
+    })
+    if family_fips:
+        show["Miles to family"] = top["miles_to_family"]
+    st.dataframe(show, hide_index=True, width="stretch", column_config={
+        "Fit score (0 to 100)": st.column_config.NumberColumn(format="%.1f"),
+        "Rent ($ per month)": st.column_config.NumberColumn(format="$%d"),
+        "Job growth 2018 to 2023 (%)": st.column_config.NumberColumn(format="%.1f"),
+        "Unemployment rate 2023 (%)": st.column_config.NumberColumn(format="%.1f"),
+        "Comfortable months (of 12)": st.column_config.NumberColumn(format="%d"),
+        "Miles to family": st.column_config.NumberColumn(format="%d"),
+    })
+    st.caption(f"Ranked out of {n_ranked:,} counties that have a value for every factor. "
+               "See How this works for the counties left out.")
+
+    st.subheader("Charts")
+    c1, c2 = st.columns(2)
+    chart_n = min(top_n, 20)
+    bars = ranked.head(chart_n)
+    with c1:
+        st.markdown(f"**Fit score of the top {chart_n} counties**")
+        st.altair_chart(
+            alt.Chart(bars).mark_bar().encode(
+                x=alt.X("fit_score:Q", title="Fit score (0 to 100)", scale=alt.Scale(domain=[0, 100])),
+                y=alt.Y("label:N", sort=None, title=None, axis=alt.Axis(labelLimit=220)),
+                tooltip=[alt.Tooltip("label:N", title="County"),
+                         alt.Tooltip("fit_score:Q", title="Fit score", format=".1f"),
+                         alt.Tooltip("rank:Q", title="Rank")],
+            ).properties(height=22 * chart_n + 40), width="stretch")
+    with c2:
+        st.markdown("**What builds the fit score of the top 10 counties**")
+        parts = ranked.head(10).melt(id_vars=["label"], value_vars=[f"points_{f['key']}" for f in active],
+                                     var_name="key", value_name="points")
+        parts["Factor"] = parts["key"].str.replace("points_", "").map(
+            {f["key"]: f["label"] for f in sc.FACTORS})
+        st.altair_chart(
+            alt.Chart(parts).mark_bar().encode(
+                x=alt.X("points:Q", title="Points of fit score (weight times factor score)"),
+                y=alt.Y("label:N", sort=list(ranked.head(10)["label"]), title=None, axis=alt.Axis(labelLimit=220)),
+                color=alt.Color("Factor:N"),
+                tooltip=[alt.Tooltip("label:N", title="County"), "Factor:N",
+                         alt.Tooltip("points:Q", title="Points", format=".1f")],
+            ).properties(height=22 * 10 + 60), width="stretch")
+
+    st.markdown("**Every ranked county: rent against job growth, shaded by fit score**")
+    st.altair_chart(
+        alt.Chart(ranked).mark_circle(size=40, opacity=0.8).encode(
+            x=alt.X("rent_sep2026:Q", title="Typical rent, September 2026 ($ per month)"),
+            y=alt.Y("job_growth_pct_2018_2023:Q", title="Change in employed residents, 2018 to 2023 (%)"),
+            color=alt.Color("fit_score:Q", title="Fit score", scale=alt.Scale(scheme="viridis")),
+            tooltip=[alt.Tooltip("label:N", title="County"),
+                     alt.Tooltip("fit_score:Q", title="Fit score", format=".1f"),
+                     alt.Tooltip("rent_sep2026:Q", title="Rent ($ per month)", format=",.0f"),
+                     alt.Tooltip("job_growth_pct_2018_2023:Q", title="Job growth (%)", format=".1f")],
+        ).properties(height=380).interactive(), width="stretch")
+
+# ---------------------------------------------------------------- tab 2: compare two counties
+with tab_compare:
+    st.subheader("Compare two counties")
+    st.caption(f"Pick from the {n_ranked:,} ranked counties. Scores and ranks use the weights from your answers.")
+    options = sorted(ranked["label"])
+    default_a = options.index("Benton County, AR") if "Benton County, AR" in options else 0
+    default_b = options.index("Pulaski County, AR") if "Pulaski County, AR" in options else 1
+    ca, cb = st.columns(2)
+    name_a = ca.selectbox("First county", options, index=default_a)
+    name_b = cb.selectbox("Second county", options, index=default_b)
+    a = ranked[ranked["label"] == name_a].iloc[0]
+    b = ranked[ranked["label"] == name_b].iloc[0]
+
+    m1, m2 = st.columns(2)
+    m1.metric(f"{name_a}: fit score", f"{a['fit_score']:.1f}")
+    m1.caption(f"Rank {int(a['rank'])} of {n_ranked:,}")
+    m2.metric(f"{name_b}: fit score", f"{b['fit_score']:.1f}")
+    m2.caption(f"Rank {int(b['rank'])} of {n_ranked:,}")
+
+    rows = []
+    for f in sc.FACTORS:
+        if f["key"] == "family" and family_fips is None:
+            continue
+        va, vb = a[f["column"]], b[f["column"]]
+        if va == vb:
+            winner = "Tie"
+        elif (va > vb) == (f["better"] == "higher"):
+            winner = name_a
+        else:
+            winner = name_b
+        rows.append({
+            "Factor": f["label"], "Unit": f["unit"],
+            name_a: f["fmt"].format(va), name_b: f["fmt"].format(vb),
+            "Better county": winner,
+            "Weight (%)": f"{weights[f['key']]:.1f}",
+        })
+    st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+
+    long = []
+    for f in sc.FACTORS:
+        if f["key"] == "family" and family_fips is None:
+            continue
+        for nm, row in ((name_a, a), (name_b, b)):
+            long.append({"Factor": f["label"], "County": nm, "Score": row[f"pct_{f['key']}"]})
+    long = pd.DataFrame(long)
+    d1, d2 = st.columns(2)
+    with d1:
+        st.markdown("**Score on each factor (100 is the best ranked county, 0 the worst)**")
+        st.altair_chart(
+            alt.Chart(long).mark_bar().encode(
+                y=alt.Y("Factor:N", title=None, sort=None),
+                x=alt.X("Score:Q", title="Factor score (0 to 100)", scale=alt.Scale(domain=[0, 100])),
+                yOffset="County:N", color=alt.Color("County:N", title="County"),
+                tooltip=["County:N", "Factor:N", alt.Tooltip("Score:Q", format=".1f")],
+            ).properties(height=320), width="stretch")
+    with d2:
+        st.markdown("**Average temperature by month, 2015 to 2024 (shaded band is your comfortable range)**")
+        temps = pd.DataFrame({
+            "Month": sc.MONTH_NAMES * 2,
+            "County": [name_a] * 12 + [name_b] * 12,
+            "Temperature (°F)": list(a[sc.TEMP_COLS]) + list(b[sc.TEMP_COLS]),
+        })
+        band = alt.Chart(pd.DataFrame({"lo": [comfy_low], "hi": [comfy_high]})).mark_rect(
+            opacity=0.15, color="green").encode(y="lo:Q", y2="hi:Q")
+        lines = alt.Chart(temps).mark_line(point=True).encode(
+            x=alt.X("Month:N", sort=sc.MONTH_NAMES, title=None),
+            y=alt.Y("Temperature (°F):Q", scale=alt.Scale(zero=False)),
+            color=alt.Color("County:N", title="County"),
+            tooltip=["County:N", "Month:N", alt.Tooltip("Temperature (°F):Q", format=".1f")])
+        st.altair_chart((band + lines).properties(height=320), width="stretch")
+
+# ---------------------------------------------------------------- tab 3: methodology
+with tab_method:
+    n_total = len(df)
+    miss_rent = int(df["rent_sep2026"].isna().sum())
+    miss_weather = int(df[sc.TEMP_COLS].isna().any(axis=1).sum())
+    miss_jobs = int(df[["job_growth_pct_2018_2023", "unemployment_rate_2023"]].isna().any(axis=1).sum())
+    st.header("How this works")
+    st.write(
+        "The site ranks US counties by how well each one fits what you said matters to you. Everything "
+        "comes from public data, joined on the five-digit county code (state plus county, kept as text so "
+        "codes such as 05007 keep their leading zero).")
+
+    st.subheader("1. The factors, their sources and dates")
+    st.dataframe(pd.DataFrame({
+        "Factor": [f["label"] for f in sc.FACTORS],
+        "What it measures": [f["meaning"] for f in sc.FACTORS],
+        "Unit": [f["unit"] for f in sc.FACTORS],
+        "Better when": [f["better"] + (" (more months)" if f["key"] == "weather" else "") for f in sc.FACTORS],
+        "Source": [f["source"] for f in sc.FACTORS],
+        "Date": [f["date"] for f in sc.FACTORS],
+    }), hide_index=True, width="stretch")
+    st.write(
+        "The NOAA temperature file is the factor added from a new source. NOAA numbers the states "
+        "alphabetically (Arkansas is 03), so its state numbers were translated to Census order "
+        "(Arkansas is 05) by state name before the join. County names and the list of counties come from "
+        "the Census Bureau 2025 Gazetteer.")
+
+    st.subheader("2. How your answers become weights")
+    st.write(
+        "You give each factor an importance from 0 to 10. A factor's weight is its importance divided by "
+        "the sum of all importances, times 100, so the weights always add up to 100%. Close to family only "
+        "counts when you choose a county where your family lives; otherwise its weight is 0. "
+        "Your current weights:")
+    st.dataframe(weight_table, hide_index=True, width="stretch", column_config={
+        "Weight in the fit score (%)": st.column_config.NumberColumn(format="%.1f%%")})
+
+    st.subheader("3. How the fit score is computed")
+    st.write(
+        f"Each factor first turns into a score from 0 to 100 among the {n_ranked:,} ranked counties. "
+        "The county with the best value on a factor scores 100 and the county with the worst value scores 0; "
+        "in between, the score is the county's position in the sorted list. Best means highest for job "
+        "outlook and comfortable weather, and lowest for rent, unemployment, disasters and distance to family. "
+        "Counties with exactly equal values share the average position. The fit score is the weighted "
+        "average of a county's factor scores: the sum, over factors, of weight times factor score, divided "
+        "by 100. A fit score of 100 would mean best on every factor you care about. The ranking orders "
+        "counties by fit score, and the rank of a county in the comparison is its place in the same list.")
+    st.write(
+        f"Comfortable weather counts the months (out of 12) whose average temperature from 2015 to 2024 falls "
+        f"between {comfy_low} and {comfy_high} °F, the range you chose in the sidebar.")
+
+    st.subheader("4. Caveats")
+    st.markdown(
+        f"- **Counties left out.** The table has {n_total:,} counties and county equivalents; {n_ranked:,} have a "
+        f"value for every factor and are ranked. {miss_rent:,} lack a rent value (Zillow publishes rent only "
+        f"for counties with enough rental data, so small rural counties are mostly missing), {miss_weather} lack "
+        f"NOAA temperatures (Puerto Rico, the District of Columbia, one Virginia independent city, and Connecticut's "
+        f"nine planning regions, because NOAA still uses Connecticut's old counties), and {miss_jobs} lack a job "
+        "or unemployment value. A county with any blank is not ranked.\n"
+        "- **Scores are relative.** A factor score says where a county stands among the ranked counties, not "
+        "whether the value is good in absolute terms. Changing the sliders or the temperature range changes "
+        "the scores.\n"
+        "- **No salary data.** The question is about a finance salary, but this site does not use pay. Job "
+        "outlook is the change in all employed residents, not finance jobs or openings.\n"
+        "- **Different dates.** Rent is from September 2026, jobs and unemployment from 2018 to 2023, weather "
+        "from 2015 to 2024 and disasters from 2016 to 2025.\n"
+        "- **County averages hide local differences.** Large counties mix very different neighborhoods; rent "
+        "and temperature are county-wide typical values.\n"
+        "- **Disasters are counted, not sized.** Each distinct federal declaration that covered the county "
+        "counts once, whether it was a small storm or a major flood. COVID-19 declarations are excluded "
+        "because they are not physical disasters.\n"
+        "- **Distance is straight-line.** Miles to family are measured between county centers, not by road.")
