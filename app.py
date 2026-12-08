@@ -32,11 +32,12 @@ st.markdown("""
 
 
 @st.cache_data
-def load():
+def load(file_stamp):
+    """file_stamp is the data file's modified time, so the cache refreshes when the table is rebuilt."""
     return sc.load_data()
 
 
-df = load()
+df = load(sc.DATA_PATH.stat().st_mtime)
 label_to_fips = dict(zip(df["label"], df["county_fips"]))
 
 # ---------------------------------------------------------------- the visitor's input (sidebar form)
@@ -64,6 +65,10 @@ QUIZ = [
      ["Yes, weather matters a lot", "Somewhat", "I can live with anything"]),
     ("disasters", "How much do hurricanes, wildfires and floods worry you?",
      ["A lot", "Somewhat", "Not much"]),
+    ("education", "How much do you want to live among people with some college education?",
+     ["A lot", "Somewhat", "Not much"]),
+    ("culture", "How much do arts, entertainment and recreation nearby matter to you?",
+     ["A lot, I want things to do", "Somewhat", "Not much"]),
     ("family", "How much do you want to live near family?",
      ["Very close", "Within a day's drive", "Distance does not matter"]),
 ]
@@ -82,14 +87,14 @@ if input_mode == "Sliders":
 else:
     with st.sidebar.form("quiz_form"):
         for key, question, options in QUIZ:
-            if key == "family" and family_fips is None:
-                importance[key] = 0
-                continue
             answer = st.radio(question, options, index=1, key=f"quiz_{key}")
-            importance[key] = QUIZ_POINTS[options.index(answer)]
+            points = QUIZ_POINTS[options.index(answer)]
+            importance[key] = 0 if (key == "family" and family_fips is None) else points
         if st.form_submit_button("Show my ranking"):
             st.balloons()
     st.sidebar.caption("Answers count when you press the button. Each answer sets an importance of 9, 5 or 1.")
+    if family_fips is None:
+        st.sidebar.caption("The family answer counts only after you choose your family's county above.")
 
 weights = sc.weights_from_importance(importance)
 
@@ -105,12 +110,13 @@ ranked = sc.score_counties(df, weights, comfy_low, comfy_high, family_fips)
 n_ranked = len(ranked)
 active = [f for f in sc.FACTORS if weights[f["key"]] > 0]
 FACTOR_SCALE = alt.Scale(domain=[f["label"] for f in sc.FACTORS],
-                         range=["#0F766E", "#F59E0B", "#2563EB", "#DB2777", "#7C3AED", "#64748B"])
+                         range=["#0F766E", "#F59E0B", "#2563EB", "#DB2777", "#7C3AED", "#16A34A", "#EA580C", "#64748B"])
 COUNTY_SCALE = alt.Scale(range=["#0F766E", "#F59E0B"])
 best = ranked.iloc[0]
 facts = [f"Rent ${best['rent_sep2026']:,.0f} a month", f"Jobs {best['job_growth_pct_2018_2023']:+.1f}% since 2018",
          f"Unemployment {best['unemployment_rate_2023']:.1f}%", f"{best['months_comfortable']:.0f} comfortable months",
-         f"{best['disasters_2016_2025']:.0f} disaster declaration" + ("" if best['disasters_2016_2025'] == 1 else "s")]
+         f"{best['disasters_2016_2025']:.0f} disaster declaration" + ("" if best['disasters_2016_2025'] == 1 else "s"),
+         f"{best['education_some_college_pct']:.0f}% some college", f"{best['arts_per_10k_2023']:.1f} arts businesses per 10,000"]
 if family_fips:
     facts.append(f"{best['miles_to_family']:,.0f} miles from family")
 st.markdown(
@@ -148,6 +154,8 @@ with tab_rank:
         "Unemployment rate 2023 (%)": top["unemployment_rate_2023"],
         "Comfortable months (of 12)": top["months_comfortable"],
         "Disaster declarations 2016 to 2025": top["disasters_2016_2025"],
+        "Some college (% of adults 25 to 44)": top["education_some_college_pct"],
+        "Arts businesses per 10,000 residents": top["arts_per_10k_2023"],
     })
     if family_fips:
         show["Miles to family"] = top["miles_to_family"]
@@ -157,6 +165,8 @@ with tab_rank:
         "Job growth 2018 to 2023 (%)": st.column_config.NumberColumn(format="%.1f"),
         "Unemployment rate 2023 (%)": st.column_config.NumberColumn(format="%.1f"),
         "Comfortable months (of 12)": st.column_config.NumberColumn(format="%d"),
+        "Some college (% of adults 25 to 44)": st.column_config.NumberColumn(format="%.1f"),
+        "Arts businesses per 10,000 residents": st.column_config.NumberColumn(format="%.1f"),
         "Miles to family": st.column_config.NumberColumn(format="%d"),
     })
     st.download_button("Download this table as CSV", show.to_csv(index=False), "my_county_ranking.csv", "text/csv")
@@ -304,6 +314,8 @@ with tab_method:
     miss_rent = int(df["rent_sep2026"].isna().sum())
     miss_weather = int(df[sc.TEMP_COLS].isna().any(axis=1).sum())
     miss_jobs = int(df[["job_growth_pct_2018_2023", "unemployment_rate_2023"]].isna().any(axis=1).sum())
+    miss_edu = int(df["education_some_college_pct"].isna().sum())
+    miss_culture = int(df["arts_per_10k_2023"].isna().sum())
     st.header("How this works")
     st.write(
         "The site ranks US counties by how well each one fits what you said matters to you. Everything "
@@ -320,7 +332,9 @@ with tab_method:
         "Date": [f["date"] for f in sc.FACTORS],
     }), hide_index=True, width="stretch")
     st.write(
-        "The NOAA temperature file is the factor added from a new source. NOAA numbers the states "
+        "Three factors come from sources added after the first county table: weather (NOAA), education "
+        "(County Health Rankings) and culture (Census County Business Patterns), each joined by county code. "
+        "NOAA numbers the states "
         "alphabetically (Arkansas is 03), so its state numbers were translated to Census order "
         "(Arkansas is 05) by state name before the join. County names and the list of counties come from "
         "the Census Bureau 2025 Gazetteer.")
@@ -340,7 +354,8 @@ with tab_method:
         f"Each factor first turns into a score from 0 to 100 among the {n_ranked:,} ranked counties. "
         "The county with the best value on a factor scores 100 and the county with the worst value scores 0; "
         "in between, the score is the county's position in the sorted list. Best means highest for job "
-        "outlook and comfortable weather, and lowest for rent, unemployment, disasters and distance to family. "
+        "outlook, comfortable weather, education and culture, and lowest for rent, unemployment, disasters and "
+        "distance to family. "
         "Counties with exactly equal values share the average position. The fit score is the weighted "
         "average of a county's factor scores: the sum, over factors, of weight times factor score, divided "
         "by 100. A fit score of 100 would mean best on every factor you care about. The ranking orders "
@@ -355,15 +370,26 @@ with tab_method:
         f"value for every factor and are ranked. {miss_rent:,} lack a rent value (Zillow publishes rent only "
         f"for counties with enough rental data, so small rural counties are mostly missing), {miss_weather} lack "
         f"NOAA temperatures (Puerto Rico, the District of Columbia, one Virginia independent city, and Connecticut's "
-        f"nine planning regions, because NOAA still uses Connecticut's old counties), and {miss_jobs} lack a job "
-        "or unemployment value. A county with any blank is not ranked.\n"
+        f"nine planning regions, because NOAA still uses Connecticut's old counties), {miss_jobs} lack a job "
+        f"or unemployment value, and {miss_edu} lack an education value and {miss_culture} a culture value "
+        "(Puerto Rico plus a few counties in Texas and Hawaii where the source has no figure). "
+        "A county with any blank is not ranked.\n"
         "- **Scores are relative.** A factor score says where a county stands among the ranked counties, not "
         "whether the value is good in absolute terms. Changing the sliders or the temperature range changes "
         "the scores.\n"
         "- **No salary data.** The question is about a finance salary, but this site does not use pay. Job "
         "outlook is the change in all employed residents, not finance jobs or openings.\n"
         "- **Different dates.** Rent is from September 2026, jobs and unemployment from 2018 to 2023, weather "
-        "from 2015 to 2024 and disasters from 2016 to 2025.\n"
+        "from 2015 to 2024, disasters from 2016 to 2025, education from the 2025 County Health Rankings release "
+        "and arts businesses from 2023.\n"
+        "- **Culture favors resort counties.** Businesses per 10,000 residents is very high in tourism and "
+        "resort counties (for example, Teton County, Wyoming has about 49 arts and recreation businesses per "
+        "10,000 residents, while the typical ranked county has about 4). Because scores are positions in the "
+        "sorted list, these counties take the top of the culture scale, and in a small county a handful of "
+        "businesses can move the rate a lot. The count includes golf courses, ski resorts, fitness centers "
+        "and similar businesses, not only theaters and museums.\n"
+        "- **Education is an estimate.** The share of adults with some college comes from County Health "
+        "Rankings and is a survey-based estimate, less precise for small counties.\n"
         "- **County averages hide local differences.** Large counties mix very different neighborhoods; rent "
         "and temperature are county-wide typical values.\n"
         "- **Disasters are counted, not sized.** Each distinct federal declaration that covered the county "

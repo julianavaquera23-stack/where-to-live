@@ -36,6 +36,16 @@ FACTORS = [
          meaning="Number of different federal disaster declarations that covered the county, excluding COVID-19.",
          source="FEMA, OpenFEMA Disaster Declarations Summaries",
          date="Declared 2016 to 2025; file pulled 2026-11-03"),
+    dict(key="education", label="Education", column="education_some_college_pct",
+         unit="% of adults 25 to 44", better="higher", fmt="{:.1f}%",
+         meaning="Share of adults aged 25 to 44 with some education after high school.",
+         source="County Health Rankings & Roadmaps, 2025 national data (Some College measure)",
+         date="2025 release (file analytic_data2025_v3); pulled 2026-12-08"),
+    dict(key="culture", label="Culture", column="arts_per_10k_2023",
+         unit="businesses per 10,000 residents", better="higher", fmt="{:.1f}",
+         meaning="Arts, entertainment and recreation businesses (NAICS sector 71) per 10,000 residents.",
+         source="U.S. Census Bureau, County Business Patterns 2023 (businesses) and Population Estimates, Vintage 2024 (2023 residents)",
+         date="2023; files pulled 2026-12-08 and 2026-11-03"),
     dict(key="family", label="Close to family", column="miles_to_family", unit="miles",
          better="lower", fmt="{:,.0f}",
          meaning="Straight-line distance from the county's center to the center of the county where the visitor's family lives.",
@@ -46,7 +56,7 @@ FACTOR_BY_KEY = {f["key"]: f for f in FACTORS}
 
 # A county needs a value for each of these columns to be ranked.
 REQUIRED_COLUMNS = ["rent_sep2026", "job_growth_pct_2018_2023", "unemployment_rate_2023",
-                    "disasters_2016_2025"] + TEMP_COLS
+                    "disasters_2016_2025", "education_some_college_pct", "arts_per_10k_2023"] + TEMP_COLS
 
 
 def load_data():

@@ -42,6 +42,7 @@ pop = pop[pop["COUNTY"] != "000"]
 add("population_2024", pd.DataFrame({
     "county_fips": pop["STATE"] + pop["COUNTY"],
     "state_name": pop["STNAME"],
+    "population_2023": pd.to_numeric(pop["POPESTIMATE2023"]),
     "population_2024": pd.to_numeric(pop["POPESTIMATE2024"]),
 }))
 
@@ -76,6 +77,30 @@ add("cbsa_title", pd.DataFrame({
     "cbsa_title": cbsa["CBSA Title"],
     "cbsa_type": cbsa["Metropolitan/Micropolitan Statistical Area"],
 }).drop_duplicates("county_fips"))
+
+# --- County Health Rankings 2025: share of adults 25 to 44 with some post-secondary education (v069)
+# The first data row of the file holds variable names, so it is dropped; state rows have county code 000.
+chr_ = pd.read_csv(RAW / "chr_analytic_data2025_v3_2026-12-08.csv", dtype=str)
+chr_ = chr_.iloc[1:]
+chr_ = chr_[chr_["County FIPS Code"] != "000"]
+add("education_some_college_pct", pd.DataFrame({
+    "county_fips": chr_["5-digit FIPS Code"],
+    "education_some_college_pct": (pd.to_numeric(chr_["Some College raw value"], errors="coerce") * 100).round(1),
+}))
+
+# --- Census County Business Patterns 2023: arts, entertainment and recreation (NAICS 71) establishments.
+# A county that appears in the file but has no NAICS 71 row has zero such establishments.
+with zipfile.ZipFile(RAW / "census_cbp23co_2026-12-08.zip") as z:
+    cbp = pd.read_csv(z.open("cbp23co.txt"), dtype=str, usecols=["fipstate", "fipscty", "naics", "est"])
+cbp = cbp[cbp["fipscty"] != "999"]
+cbp["county_fips"] = cbp["fipstate"] + cbp["fipscty"]
+in_cbp = set(cbp["county_fips"])
+arts = cbp[cbp["naics"] == "71----"].set_index("county_fips")["est"].astype(int)
+table["arts_establishments_2023"] = table["county_fips"].map(arts)
+table.loc[table["county_fips"].isin(in_cbp) & table["arts_establishments_2023"].isna(),
+          "arts_establishments_2023"] = 0
+table["arts_per_10k_2023"] = (table["arts_establishments_2023"] / table["population_2023"] * 10000).round(2)
+counts["arts_per_10k_2023"] = int(table["arts_per_10k_2023"].notna().sum())
 
 # --- NOAA nClimDiv county monthly average temperature (deg F), 2015 to 2024.
 # NOAA numbers states alphabetically (Arkansas = 03), Census uses FIPS (Arkansas = 05),
