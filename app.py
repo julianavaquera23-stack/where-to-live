@@ -1,4 +1,6 @@
 """Where should a finance graduate live? A county ranking website."""
+from pathlib import Path
+
 import altair as alt
 import pandas as pd
 import pydeck as pdk
@@ -35,6 +37,11 @@ st.markdown("""
 def load(file_stamp):
     """file_stamp is the data file's modified time, so the cache refreshes when the table is rebuilt."""
     return sc.load_data()
+
+
+@st.cache_data
+def load_music():
+    return (Path(__file__).resolve().parent / "assets" / "pop_loop.wav").read_bytes()
 
 
 df = load(sc.DATA_PATH.stat().st_mtime)
@@ -95,6 +102,11 @@ else:
     st.sidebar.caption("Answers count when you press the button. Each answer sets an importance of 9, 5 or 1.")
     if family_fips is None:
         st.sidebar.caption("The family answer counts only after you choose your family's county above.")
+
+st.sidebar.divider()
+if st.sidebar.toggle("🎵 Play music", help="A bouncy original loop. Browsers only allow sound after you switch this on."):
+    st.sidebar.audio(load_music(), format="audio/wav", loop=True, autoplay=True)
+st.sidebar.caption("Music: an original loop made for this site.")
 
 weights = sc.weights_from_importance(importance)
 
