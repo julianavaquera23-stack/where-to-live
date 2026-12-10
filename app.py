@@ -328,7 +328,7 @@ with tab_compare:
     long = pd.DataFrame(long)
     d1, d2 = st.columns(2)
     with d1:
-        st.markdown("**Score on each factor (100 is the best ranked county, 0 the worst)**")
+        st.markdown("**Score on each factor (100 is best, 0 is worst; tied counties share a position)**")
         st.altair_chart(
             alt.Chart(long).mark_bar().encode(
                 y=alt.Y("Factor:N", title=None, sort=None),
@@ -360,6 +360,8 @@ with tab_method:
     miss_jobs = int(df[["job_growth_pct_2018_2023", "unemployment_rate_2023"]].isna().any(axis=1).sum())
     miss_edu = int(df["education_some_college_pct"].isna().sum())
     miss_culture = int(df["arts_per_10k_2023"].isna().sum())
+    best_disaster_score = float(ranked["pct_disasters"].max())
+    n_tied_disasters = int((ranked["pct_disasters"] == ranked["pct_disasters"].max()).sum())
     st.header("How this works")
     st.write(
         "The site ranks US counties by how well each one fits what you said matters to you. Everything "
@@ -395,14 +397,17 @@ with tab_method:
 
     st.subheader("3. How the fit score is computed")
     st.write(
-        f"Each factor first turns into a score from 0 to 100 among the {n_ranked:,} ranked counties. "
-        "The county with the best value on a factor scores 100 and the county with the worst value scores 0; "
-        "in between, the score is the county's position in the sorted list. Best means highest for job "
-        "outlook, comfortable weather, education and culture, and lowest for rent, unemployment, disasters and "
-        "distance to family. "
-        "Counties with exactly equal values share the average position. The fit score is the weighted "
+        f"Each factor first turns into a score from 0 to 100 among the {n_ranked:,} ranked counties, based on "
+        "the county's position when all ranked counties are sorted from worst to best on that factor. Best means "
+        "highest for job outlook, comfortable weather, education and culture, and lowest for rent, unemployment, "
+        "disasters and distance to family. A county that is alone in having the best value scores 100, and a county "
+        "alone in having the worst value scores 0. Counties with exactly equal values share the average of the "
+        "positions they occupy, so when several counties tie for best they all score a little below 100, and "
+        "when several tie for worst they all score a little above 0. "
+        f"For example, {n_tied_disasters:,} ranked counties tie for the fewest disaster declarations, so each of "
+        f"them scores {best_disaster_score:.1f} on Few disasters, not 100. The fit score is the weighted "
         "average of a county's factor scores: the sum, over factors, of weight times factor score, divided "
-        "by 100. A fit score of 100 would mean best on every factor you care about. The ranking orders "
+        "by 100. A fit score of 100 would mean first place on every factor you care about. The ranking orders "
         "counties by fit score, and the rank of a county in the comparison is its place in the same list.")
     st.write(
         f"Comfortable weather counts the months (out of 12) whose average temperature from 2015 to 2024 falls "
